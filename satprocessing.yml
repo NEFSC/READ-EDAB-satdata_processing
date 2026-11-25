@@ -30,6 +30,7 @@ dependencies:
   - imageio
   - ghp-import
   - jupyter-book>=1.0
+  - statsmodels
   - pip  # Enables mixed pip install
   - pip:
       - gsutil

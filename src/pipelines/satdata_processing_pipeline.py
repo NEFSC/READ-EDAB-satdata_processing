@@ -54,6 +54,7 @@ def parse_args():
     parser.add_argument("--run_globcolour", action="store_true", help="Run the GlobColour Preprocessing pipeline")
     parser.add_argument("--run_extract", action="store_true", help="Run the Regional Data Extraction pipeline")
     parser.add_argument("--run_annual_pp", action="store_true", help="Run the Annual Primary Productivity Calculation pipeline")
+    parser.add_argument("--run_phytobloom", action="store_true", help="Run the Phytoplankton Bloom Detection pipeline")
 
     # 🎯 Pipeline Specific Arguments
     parser.add_argument("--sst_dataset", type=str, help="SST dataset required for PSC and PP (e.g., CORALSST, ACSPO)")
@@ -73,6 +74,13 @@ def parse_args():
     parser.add_argument("--extract_stat_type", type=str, default=None, help="Target statistic type (e.g., mean, median)")
     parser.add_argument("--extract_data_type", type=str, nargs='+', default=None, help="Target data type (e.g., STATS, ANOM)")
    
+    # 🎯 Phytobloom Specific Arguments
+    parser.add_argument("--bloom_regions", type=str, nargs='+', default=None, help="Region(s) for Phytoblooms (defaults to --extract_shapefile if provided)")
+    parser.add_argument("--bloom_periods", type=str, nargs='+', default=None, help="Periods for Phytoblooms (default: D7)")
+    parser.add_argument("--bloom_var_name", type=str, default="CHL_Median", help="Target CHL column for Phytoblooms (default: CHL_Median)")
+    parser.add_argument("--bloom_thld", type=float, default=0.1, help="Fractional threshold above annual median (default: 0.1)")
+    parser.add_argument("--bloom_year_range", type=int, nargs=2, default=None, metavar=("START_YEAR", "END_YEAR"), help="Optional year range for annual bloom metrics (e.g., 1998 2025)")
+    
     # 🎯 File Handling
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs")
     parser.add_argument("--delete_corrupt", action="store_true", help="Delete identified corrupt source files")
@@ -109,8 +117,8 @@ if __name__ == "__main__":
     script_dir = Path(__file__).resolve().parent
 
     # Ensure at least one step was selected 
-    if not any([args.run_globcolour, args.run_psc, args.run_pp, args.run_stats, args.run_anom, args.run_extract, args.run_annual_pp]):
-        print("⚠️ No execution steps selected! Use --run_globcolour, --run_psc, --run_pp, --run_stats, --run_anom, --run_extract and/or --run_annual_pp.")
+    if not any([args.run_globcolour, args.run_psc, args.run_pp, args.run_stats, args.run_anom, args.run_extract, args.run_annual_pp, args.run_phytobloom]):
+        print("⚠️ No execution steps selected! Use --run_globcolour, --run_psc, --run_pp, --run_stats, --run_anom, --run_extract, --run_annual_pp, and/or --run_phytobloom.")
         sys.exit(1)
 
     print(f"\n{'*'*80}")
@@ -264,6 +272,30 @@ if __name__ == "__main__":
         except subprocess.CalledProcessError:
             print(f"\n❌ Pipeline failed during ANNUAL PRIMARY PRODUCTIVITY step. Halting execution.")
             sys.exit(1)
+
+    # ==============================================================================
+    # 8. PHYTOPLANKTON BLOOMS
+    # ==============================================================================
+    if args.run_phytobloom:
+        bloom_regions = args.bloom_regions or ([args.extract_shapefile] if args.extract_shapefile else None)
+
+        if not bloom_regions:
+            print("⚠️ Skipping Phytoplankton Blooms: Provide --bloom_regions (or --extract_shapefile).")
+        else:
+            cmd = [
+                python_exe, str(script_dir / "phytobloom_pipeline.py"),
+                "--dataset", args.dataset,
+                "--regions", *bloom_regions,
+                "--var_name", args.bloom_var_name,
+                "--thld", str(args.bloom_thld),
+            ]
+            if args.bloom_periods: cmd.extend(["--periods"] + args.bloom_periods)
+            if args.bloom_year_range: cmd.extend(["--year_range", str(args.bloom_year_range[0]), str(args.bloom_year_range[1])])
+            if args.overwrite: cmd.append("--overwrite")
+            if args.verbose: cmd.append("--verbose")
+            if args.logfile: cmd.extend(["--logfile", "auto"])
+
+            run_command(cmd, "Phytoplankton Blooms")
 
     print(f"{'*'*80}")
     print(f"🎉 ALL REQUESTED PROCESSING PIPELINE STEPS COMPLETED SUCCESSFULLY!")
