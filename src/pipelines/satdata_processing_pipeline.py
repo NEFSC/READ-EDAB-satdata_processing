@@ -132,7 +132,7 @@ if __name__ == "__main__":
         cmd = [
             python_exe, str(script_dir / "psc_pipeline.py"),
             "--chl_dataset", args.dataset,
-            "--batch_size", str(args.parallel_runs)
+            "--parallel_runs", str(args.parallel_runs)
         ]
         if args.map_subset: cmd.extend(["--map_subset", args.map_subset])
         if args.sst_dataset: cmd.extend(["--sst_dataset", args.sst_dataset])
