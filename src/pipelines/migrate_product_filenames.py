@@ -238,12 +238,12 @@ def migrate_products(base_dir, datasets=None, subdirs=None,
             if not to_rename:
                 continue
 
-            # --- PASS 2: Rename (or delete duplicates) ---
-            meta_targets = []
+            # --- PASS 2: Update metadata & rename per file (resumable if interrupted) ---
             for nc_path, new_name in to_rename:
                 old_name = nc_path.name
                 new_path = nc_path.with_name(new_name)
 
+                # 1. Handle collisions / duplicates
                 if new_path.exists():
                     if delete_duplicate:
                         if execute:
@@ -262,26 +262,10 @@ def migrate_products(base_dir, datasets=None, subdirs=None,
                         print(f"    ⚠️ COLLISION (target exists, skipping): {old_name} -> {new_name}")
                     continue
 
-                stats["renamed"] += 1
-                if verbose or not execute:
-                    prefix = "    ✅ RENAME:" if execute else "    [DRY-RUN] RENAME:"
-                    print(f"{prefix} {old_name}  -->  {new_name}")
-
-                if execute:
-                    try:
-                        nc_path.rename(new_path)
-                        meta_targets.append(new_path)
-                    except Exception as e:
-                        stats["errors"] += 1
-                        print(f"    ❌ Rename failed for {old_name}: {e}")
-                else:
-                    meta_targets.append(nc_path)
-
-            # --- PASS 3: Always update metadata on renamed files ---
-            for target_path in meta_targets:
+                # 2. Update internal NetCDF metadata BEFORE renaming
                 try:
                     n_refs = update_nc_metadata(
-                        target_path,
+                        nc_path,
                         map_subsets=map_subsets,
                         execute=execute,
                         preserve_mtime=preserve_mtime,
@@ -292,10 +276,24 @@ def migrate_products(base_dir, datasets=None, subdirs=None,
                         stats["meta_refs_updated"] += n_refs
                         if not verbose:
                             prefix = "    📝 META UPDATED:" if execute else "    [DRY-RUN] META UPDATE:"
-                            print(f"{prefix} {target_path.name} ({n_refs} ref(s))")
+                            print(f"{prefix} {old_name} ({n_refs} ref(s))")
                 except Exception as e:
                     stats["errors"] += 1
-                    print(f"    ❌ Metadata error in {target_path.name}: {e}")
+                    print(f"    ❌ Metadata error in {old_name} (skipping rename): {e}")
+                    continue
+
+                # 3. Rename file
+                stats["renamed"] += 1
+                if verbose or not execute:
+                    prefix = "    ✅ RENAME:" if execute else "    [DRY-RUN] RENAME:"
+                    print(f"{prefix} {old_name}  -->  {new_name}")
+
+                if execute:
+                    try:
+                        nc_path.rename(new_path)
+                    except Exception as e:
+                        stats["errors"] += 1
+                        print(f"    ❌ Rename failed for {old_name}: {e}")
 
     # Final Summary
     print("\n" + "=" * 80)
