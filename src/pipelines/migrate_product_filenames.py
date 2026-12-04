@@ -144,11 +144,20 @@ def find_products_dirs(base_dir, datasets=None):
 
     return sorted(found)
 
+def find_nc_files_fast(directory):
+    """Faster alternative to Path.rglob('*.nc') for directories with 10,000+ files."""
+    nc_files = []
+    for root, _, files in os.walk(directory):
+        for fname in files:
+            if fname.endswith(".nc"):
+                nc_files.append(Path(root) / fname)
+    nc_files.sort()
+    return nc_files
 
 def migrate_products(base_dir, datasets=None, subdirs=None,
                      map_subsets=DEFAULT_MAP_SUBSETS,
-                     update_metadata=True, preserve_mtime=True,
-                     delete_duplicate=False, execute=False, verbose=False):
+                     preserve_mtime=True, delete_duplicate=False,
+                     execute=False, verbose=False):
     products_dirs = find_products_dirs(base_dir, datasets=datasets)
     if not products_dirs:
         print(f"⚠️ No PRODUCTS directories found under: {base_dir}")
@@ -179,7 +188,7 @@ def migrate_products(base_dir, datasets=None, subdirs=None,
         print(f"\n📁 PRODUCTS Dir: {pdir}")
         target_subdirs = resolve_target_subdirs(pdir, subdirs=subdirs)
 
-        # Build list of (label, iterable_of_nc_files) to scan
+        # Build list of (label, list_of_nc_paths) to scan
         scan_groups = []
         if not subdirs:
             top_level_ncs = sorted(pdir.glob("*.nc"))
@@ -188,76 +197,89 @@ def migrate_products(base_dir, datasets=None, subdirs=None,
 
         for sdir in target_subdirs:
             rel_label = str(sdir.relative_to(pdir))
-            scan_groups.append((rel_label, sorted(sdir.rglob("*.nc"))))
+            scan_groups.append((rel_label, find_nc_files_fast(sdir)))
 
         if not scan_groups:
             print("  ℹ️ No matching subdirectories or .nc files to scan.")
             continue
 
         for rel_label, nc_files in scan_groups:
-            print(f"  📂 Subdir: {rel_label} ({len(nc_files)} .nc files)")
+            # --- PASS 1: Fast in-memory filename triage ---
+            to_rename = []
+            already_new_count = 0
             for nc_path in nc_files:
-                stats["scanned"] += 1
-                old_name = nc_path.name
-                new_name = convert_old_filename(old_name, map_subsets=map_subsets)
-                target_path = nc_path
-
-                # 1. Rename file if it matches the old pattern
+                new_name = convert_old_filename(nc_path.name, map_subsets=map_subsets)
                 if new_name:
-                    new_path = nc_path.with_name(new_name)
-                    if new_path.exists():
-                        if delete_duplicate:
-                            if execute:
-                                try:
-                                    nc_path.unlink()
-                                    stats["duplicates_deleted"] += 1
-                                    print(f"    🗑️ DELETED DUPLICATE: {old_name} (target exists: {new_name})")
-                                except Exception as e:
-                                    stats["errors"] += 1
-                                    print(f"    ❌ Failed to delete duplicate {old_name}: {e}")
-                            else:
-                                stats["duplicates_deleted"] += 1
-                                print(f"    [DRY-RUN] DELETE DUPLICATE: {old_name} (target exists: {new_name})")
-                            continue
-                        else:
-                            stats["collisions"] += 1
-                            print(f"    ⚠️ COLLISION (target exists, skipping): {old_name} -> {new_name}")
-                            continue
-                    else:
-                        stats["renamed"] += 1
-                        if verbose or not execute:
-                            prefix = "    ✅ RENAME:" if execute else "    [DRY-RUN] RENAME:"
-                            print(f"{prefix} {old_name}  -->  {new_name}")
+                    to_rename.append((nc_path, new_name))
+                else:
+                    already_new_count += 1
+
+            stats["scanned"] += len(nc_files)
+            stats["already_new"] += already_new_count
+            print(f"  📂 Subdir: {rel_label} ({len(nc_files)} total | {len(to_rename)} to update)")
+
+            # Fast exit: nothing in this subdirectory needs renaming or metadata updates
+            if not to_rename:
+                continue
+
+            # --- PASS 2: Rename (or delete duplicates) ---
+            meta_targets = []
+            for nc_path, new_name in to_rename:
+                old_name = nc_path.name
+                new_path = nc_path.with_name(new_name)
+
+                if new_path.exists():
+                    if delete_duplicate:
                         if execute:
                             try:
-                                nc_path.rename(new_path)
-                                target_path = new_path
+                                nc_path.unlink()
+                                stats["duplicates_deleted"] += 1
+                                print(f"    🗑️ DELETED DUPLICATE: {old_name} (target exists: {new_name})")
                             except Exception as e:
                                 stats["errors"] += 1
-                                print(f"    ❌ Rename failed for {old_name}: {e}")
-                                continue
-                else:
-                    stats["already_new"] += 1
+                                print(f"    ❌ Failed to delete duplicate {old_name}: {e}")
+                        else:
+                            stats["duplicates_deleted"] += 1
+                            print(f"    [DRY-RUN] DELETE DUPLICATE: {old_name} (target exists: {new_name})")
+                    else:
+                        stats["collisions"] += 1
+                        print(f"    ⚠️ COLLISION (target exists, skipping): {old_name} -> {new_name}")
+                    continue
 
-                # 2. Update internal NetCDF global metadata if requested
-                if update_metadata:
+                stats["renamed"] += 1
+                if verbose or not execute:
+                    prefix = "    ✅ RENAME:" if execute else "    [DRY-RUN] RENAME:"
+                    print(f"{prefix} {old_name}  -->  {new_name}")
+
+                if execute:
                     try:
-                        n_refs = update_nc_metadata(
-                            target_path,
-                            map_subsets=map_subsets,
-                            execute=execute,
-                            preserve_mtime=preserve_mtime,
-                            verbose=verbose,
-                        )
-                        if n_refs > 0:
-                            stats["meta_files_updated"] += 1
-                            stats["meta_refs_updated"] += n_refs
-                            if not verbose:
-                                prefix = "    📝 META UPDATED:" if execute else "    [DRY-RUN] META UPDATE:"
-                                print(f"{prefix} {target_path.name} ({n_refs} ref(s))")
+                        nc_path.rename(new_path)
+                        meta_targets.append(new_path)
                     except Exception as e:
                         stats["errors"] += 1
-                        print(f"    ❌ Metadata error in {target_path.name}: {e}")
+                        print(f"    ❌ Rename failed for {old_name}: {e}")
+                else:
+                    meta_targets.append(nc_path)
+
+            # --- PASS 3: Always update metadata on renamed files ---
+            for target_path in meta_targets:
+                try:
+                    n_refs = update_nc_metadata(
+                        target_path,
+                        map_subsets=map_subsets,
+                        execute=execute,
+                        preserve_mtime=preserve_mtime,
+                        verbose=verbose,
+                    )
+                    if n_refs > 0:
+                        stats["meta_files_updated"] += 1
+                        stats["meta_refs_updated"] += n_refs
+                        if not verbose:
+                            prefix = "    📝 META UPDATED:" if execute else "    [DRY-RUN] META UPDATE:"
+                            print(f"{prefix} {target_path.name} ({n_refs} ref(s))")
+                except Exception as e:
+                    stats["errors"] += 1
+                    print(f"    ❌ Metadata error in {target_path.name}: {e}")
 
     # Final Summary
     print("\n" + "=" * 80)
@@ -300,10 +322,6 @@ def parse_args():
         help="If a target filename already exists (collision), delete the old-format duplicate file."
     )
     parser.add_argument(
-        "--skip_metadata", action="store_true",
-        help="Only rename files; do not open/edit NetCDF global attributes."
-    )
-    parser.add_argument(
         "--no_preserve_mtime", action="store_true",
         help="Allow file mtimes to update when metadata is edited (default preserves original mtime)."
     )
@@ -325,7 +343,6 @@ if __name__ == "__main__":
         datasets=args.datasets,
         map_subsets=args.map_subsets,
         subdirs=args.subdirs,
-        update_metadata=not args.skip_metadata,
         delete_duplicate=args.delete_duplicate,
         preserve_mtime=not args.no_preserve_mtime,
         execute=args.execute,
