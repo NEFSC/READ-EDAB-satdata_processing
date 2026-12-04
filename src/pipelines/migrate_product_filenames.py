@@ -122,8 +122,8 @@ def resolve_target_subdirs(pdir, subdirs=None):
 
 def find_products_dirs(base_dir, datasets=None):
     """
-    Finds all `PRODUCTS` directories under `base_dir`, optionally filtered by
-    dataset name(s) (e.g., OCCCI, ACSPO).
+    Finds `PRODUCTS` directories under `base_dir` without crawling inside
+    data-heavy folders (PRODUCTS, SOURCE, etc.) or unrelated datasets.
     """
     base_path = Path(base_dir)
     if base_path.name.upper() == "PRODUCTS":
@@ -132,15 +132,31 @@ def find_products_dirs(base_dir, datasets=None):
     ds_filter = {d.upper() for d in datasets} if datasets else None
     found = []
 
-    for p in base_path.rglob("PRODUCTS"):
-        if not p.is_dir():
-            continue
-        if ds_filter:
-            # Check if any parent directory matches one of the requested datasets
-            part_names = {part.upper() for part in p.parts}
-            if not (part_names & ds_filter):
-                continue
-        found.append(p)
+    # Fast path: check direct <base_dir>/<DATASET>/PRODUCTS first
+    if ds_filter:
+        for entry in base_path.iterdir():
+            if entry.is_dir() and entry.name.upper() in ds_filter:
+                candidate = entry / "PRODUCTS"
+                if candidate.is_dir():
+                    found.append(candidate)
+        if found:
+            return sorted(found)
+
+    # Fallback: shallow pruned walk (never descends into PRODUCTS, SOURCE, etc.)
+    skip_dirs = {"SOURCE", "EXTRACTED_DATA", "LOGS", "FIGURES"}
+    for root, dirs, _ in os.walk(base_path):
+        root_path = Path(root)
+        matched_products = [d for d in dirs if d.upper() == "PRODUCTS"]
+
+        if matched_products:
+            for d in matched_products:
+                p = root_path / d
+                if not ds_filter or (ds_filter & {part.upper() for part in p.parts}):
+                    found.append(p)
+            # Don't descend into PRODUCTS or sibling data folders
+            dirs[:] = [d for d in dirs if d.upper() not in ({"PRODUCTS"} | skip_dirs)]
+        else:
+            dirs[:] = [d for d in dirs if d.upper() not in skip_dirs]
 
     return sorted(found)
 
