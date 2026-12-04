@@ -101,6 +101,24 @@ def update_nc_metadata(filepath, map_subsets=DEFAULT_MAP_SUBSETS, execute=False,
 
     return total_updates
 
+def resolve_target_subdirs(pdir, subdirs=None):
+    """
+    Returns a sorted list of subdirectories to scan inside a PRODUCTS directory.
+    - If `subdirs` is provided (e.g., ['CHL', 'NWA/CHL/M']), resolves them
+      relative to `pdir`.
+    - If `subdirs` is None, returns all immediate subdirectories of `pdir`.
+    """
+    if subdirs:
+        targets = []
+        for s in subdirs:
+            candidate = pdir / s
+            if candidate.is_dir():
+                targets.append(candidate)
+            else:
+                print(f"  ⚠️ Subdirectory not found under {pdir.name}: '{s}' (skipping)")
+        return sorted(set(targets))
+
+    return sorted(p for p in pdir.iterdir() if p.is_dir())
 
 def find_products_dirs(base_dir, datasets=None):
     """
@@ -127,7 +145,8 @@ def find_products_dirs(base_dir, datasets=None):
     return sorted(found)
 
 
-def migrate_products(base_dir, datasets=None, map_subsets=DEFAULT_MAP_SUBSETS,
+def migrate_products(base_dir, datasets=None, subdirs=None,
+                     map_subsets=DEFAULT_MAP_SUBSETS,
                      update_metadata=True, preserve_mtime=True,
                      delete_duplicate=False, execute=False, verbose=False):
     products_dirs = find_products_dirs(base_dir, datasets=datasets)
@@ -141,6 +160,8 @@ def migrate_products(base_dir, datasets=None, map_subsets=DEFAULT_MAP_SUBSETS,
     print(f"📂 Base Dir:     {base_dir}")
     print(f"🗺️ Map Subsets:  {', '.join(map_subsets)}")
     print(f"📁 Target Dirs:  {len(products_dirs)}")
+    if subdirs:
+        print(f"🎯 Subdirs:      {', '.join(subdirs)}")
     print("=" * 80)
 
     stats = {
@@ -155,69 +176,88 @@ def migrate_products(base_dir, datasets=None, map_subsets=DEFAULT_MAP_SUBSETS,
     }
 
     for pdir in products_dirs:
-        print(f"\n📁 Scanning: {pdir}")
-        for nc_path in sorted(pdir.rglob("*.nc")):
-            stats["scanned"] += 1
-            old_name = nc_path.name
-            new_name = convert_old_filename(old_name, map_subsets=map_subsets)
-            target_path = nc_path
+        print(f"\n📁 PRODUCTS Dir: {pdir}")
+        target_subdirs = resolve_target_subdirs(pdir, subdirs=subdirs)
 
-            # 1. Rename file if it matches the old pattern
-            if new_name:
-                new_path = nc_path.with_name(new_name)
-                if new_path.exists():
-                    if delete_duplicate:
+        # Build list of (label, iterable_of_nc_files) to scan
+        scan_groups = []
+        if not subdirs:
+            top_level_ncs = sorted(pdir.glob("*.nc"))
+            if top_level_ncs:
+                scan_groups.append(("(root)", top_level_ncs))
+
+        for sdir in target_subdirs:
+            rel_label = str(sdir.relative_to(pdir))
+            scan_groups.append((rel_label, sorted(sdir.rglob("*.nc"))))
+
+        if not scan_groups:
+            print("  ℹ️ No matching subdirectories or .nc files to scan.")
+            continue
+
+        for rel_label, nc_files in scan_groups:
+            print(f"  📂 Subdir: {rel_label} ({len(nc_files)} .nc files)")
+            for nc_path in nc_files:
+                stats["scanned"] += 1
+                old_name = nc_path.name
+                new_name = convert_old_filename(old_name, map_subsets=map_subsets)
+                target_path = nc_path
+
+                # 1. Rename file if it matches the old pattern
+                if new_name:
+                    new_path = nc_path.with_name(new_name)
+                    if new_path.exists():
+                        if delete_duplicate:
+                            if execute:
+                                try:
+                                    nc_path.unlink()
+                                    stats["duplicates_deleted"] += 1
+                                    print(f"    🗑️ DELETED DUPLICATE: {old_name} (target exists: {new_name})")
+                                except Exception as e:
+                                    stats["errors"] += 1
+                                    print(f"    ❌ Failed to delete duplicate {old_name}: {e}")
+                            else:
+                                stats["duplicates_deleted"] += 1
+                                print(f"    [DRY-RUN] DELETE DUPLICATE: {old_name} (target exists: {new_name})")
+                            continue
+                        else:
+                            stats["collisions"] += 1
+                            print(f"    ⚠️ COLLISION (target exists, skipping): {old_name} -> {new_name}")
+                            continue
+                    else:
+                        stats["renamed"] += 1
+                        if verbose or not execute:
+                            prefix = "    ✅ RENAME:" if execute else "    [DRY-RUN] RENAME:"
+                            print(f"{prefix} {old_name}  -->  {new_name}")
                         if execute:
                             try:
-                                nc_path.unlink()
-                                stats["duplicates_deleted"] += 1
-                                print(f"  🗑️ DELETED DUPLICATE: {old_name} (target exists: {new_name})")
+                                nc_path.rename(new_path)
+                                target_path = new_path
                             except Exception as e:
                                 stats["errors"] += 1
-                                print(f"  ❌ Failed to delete duplicate {old_name}: {e}")
-                        else:
-                            stats["duplicates_deleted"] += 1
-                            print(f"  [DRY-RUN] DELETE DUPLICATE: {old_name} (target exists: {new_name})")
-                        continue
-                    else:
-                        stats["collisions"] += 1
-                        print(f"  ⚠️ COLLISION (target exists, skipping): {old_name} -> {new_name}")
-                        continue
+                                print(f"    ❌ Rename failed for {old_name}: {e}")
+                                continue
                 else:
-                    stats["renamed"] += 1
-                    if verbose or not execute:
-                        prefix = "  ✅ RENAME:" if execute else "  [DRY-RUN] RENAME:"
-                        print(f"{prefix} {old_name}  -->  {new_name}")
-                    if execute:
-                        try:
-                            nc_path.rename(new_path)
-                            target_path = new_path
-                        except Exception as e:
-                            stats["errors"] += 1
-                            print(f"  ❌ Rename failed for {old_name}: {e}")
-                            continue
-            else:
-                stats["already_new"] += 1
+                    stats["already_new"] += 1
 
-            # 2. Update internal NetCDF global metadata if requested
-            if update_metadata:
-                try:
-                    n_refs = update_nc_metadata(
-                        target_path,
-                        map_subsets=map_subsets,
-                        execute=execute,
-                        preserve_mtime=preserve_mtime,
-                        verbose=verbose,
-                    )
-                    if n_refs > 0:
-                        stats["meta_files_updated"] += 1
-                        stats["meta_refs_updated"] += n_refs
-                        if not verbose:
-                            prefix = "  📝 META UPDATED:" if execute else "  [DRY-RUN] META UPDATE:"
-                            print(f"{prefix} {target_path.name} ({n_refs} ref(s))")
-                except Exception as e:
-                    stats["errors"] += 1
-                    print(f"  ❌ Metadata error in {target_path.name}: {e}")
+                # 2. Update internal NetCDF global metadata if requested
+                if update_metadata:
+                    try:
+                        n_refs = update_nc_metadata(
+                            target_path,
+                            map_subsets=map_subsets,
+                            execute=execute,
+                            preserve_mtime=preserve_mtime,
+                            verbose=verbose,
+                        )
+                        if n_refs > 0:
+                            stats["meta_files_updated"] += 1
+                            stats["meta_refs_updated"] += n_refs
+                            if not verbose:
+                                prefix = "    📝 META UPDATED:" if execute else "    [DRY-RUN] META UPDATE:"
+                                print(f"{prefix} {target_path.name} ({n_refs} ref(s))")
+                    except Exception as e:
+                        stats["errors"] += 1
+                        print(f"    ❌ Metadata error in {target_path.name}: {e}")
 
     # Final Summary
     print("\n" + "=" * 80)
@@ -252,6 +292,10 @@ def parse_args():
         help="Known map_subset tokens to move to position 2 (default: NWA NES GLOBAL)."
     )
     parser.add_argument(
+        "--subdirs", type=str, nargs="+", default=None,
+        help="Optional subdirectory path(s) relative to PRODUCTS to scan (e.g., CHL SST/M). If omitted, scans all subdirectories."
+    )
+    parser.add_argument(
         "--delete_duplicate", action="store_true",
         help="If a target filename already exists (collision), delete the old-format duplicate file."
     )
@@ -280,6 +324,7 @@ if __name__ == "__main__":
         base_dir=args.base_dir,
         datasets=args.datasets,
         map_subsets=args.map_subsets,
+        subdirs=args.subdirs,
         update_metadata=not args.skip_metadata,
         delete_duplicate=args.delete_duplicate,
         preserve_mtime=not args.no_preserve_mtime,
