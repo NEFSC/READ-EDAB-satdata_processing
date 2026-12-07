@@ -24,6 +24,7 @@ def parse_args():
     parser.add_argument("--daterange", type=str, nargs=2, metavar=("START", "END"), default=None, help="Date range to download (YYYYMMDD or YYYY-MM-DD, overrides default --recent).")
     parser.add_argument("--binned", action="store_true", help="Download L3b binned files instead of L3m mapped files.")
     parser.add_argument("--limit_rate", type=str, default=None, help="Limit curl download speed (e.g. 500k, 1M).")
+    parser.add_argument("--dry_run", action="store_true", help="Simulate downloads and processing without writing to disk.")
 
     return parser.parse_args()
 
