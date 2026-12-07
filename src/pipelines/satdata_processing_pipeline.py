@@ -61,7 +61,6 @@ def parse_args():
     parser.add_argument("--par_dataset", type=str, help="PAR dataset required for PP (e.g., GLOBCOLOUR)")
     
     # 🎯 Separated Stats and Anomaly Targets
-    parser.add_argument("--globcolour_prods", type=str, nargs='+', default=None, help="Products to run for Globcolour processing")
     parser.add_argument("--stat_prods", type=str, nargs='+', default=None, help="Products to run for Statistics")
     parser.add_argument("--stat_periods", type=str, nargs='+', default=None, help="Periods for Statistics")
     parser.add_argument("--anom_prods", type=str, nargs='+', default=None, help="Products to run for Anomalies")
@@ -80,6 +79,14 @@ def parse_args():
     parser.add_argument("--bloom_var_name", type=str, default="CHL_Median", help="Target CHL column for Phytoblooms (default: CHL_Median)")
     parser.add_argument("--bloom_thld", type=float, default=0.1, help="Fractional threshold above annual median (default: 0.1)")
     parser.add_argument("--bloom_year_range", type=int, nargs=2, default=None, metavar=("START_YEAR", "END_YEAR"), help="Optional year range for annual bloom metrics (e.g., 1998 2025)")
+
+    # 🎯 GlobColour Download & Preprocessing Arguments
+    parser.add_argument("--globcolour_prods", type=str, nargs='+', default=None, help="Products to run for GlobColour download/processing")
+    parser.add_argument("--no_download", action="store_true", help="Skip the GlobColour FTP download step and process local files only")
+    parser.add_argument("--globcolour_years", type=int, nargs='+', default=None, help="Specific year(s) to download for GlobColour (overrides default recent)")
+    parser.add_argument("--globcolour_binned", action="store_true", help="Download L3b binned files instead of L3m mapped files")
+    parser.add_argument("--limit_rate", type=str, default=None, help="Limit curl download speed (e.g., 500k, 1M)")
+    parser.add_argument("--dry_run", action="store_true", help="Simulate GlobColour download and preprocessing without writing to disk")
     
     # 🎯 File Handling
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs")
@@ -126,6 +133,40 @@ if __name__ == "__main__":
     print(f"{'*'*80}")
 
     # ==========================================
+    # 1. GLOBCOLOUR PREPROCESSING
+    # ==========================================
+    if args.run_globcolour:
+        if args.dataset.upper() != "GLOBCOLOUR":
+            print("⚠️ Skipping GlobColour download/preprocessing because the target dataset is not GLOBCOLOUR.")
+        else:
+            cmd = [
+                python_exe, str(script_dir / "globcolour_pipeline.py"),
+                "--parallel_runs", str(args.parallel_runs)
+            ]
+            if args.map_subset: cmd.extend(["--map_subset", args.map_subset])
+            if args.globcolour_prods: cmd.extend(["--prods"] + args.globcolour_prods)
+            if args.no_download: cmd.append("--no_download")
+            if args.globcolour_binned: cmd.append("--binned")
+            if args.limit_rate: cmd.extend(["--limit_rate", args.limit_rate])
+            if args.dry_run: cmd.append("--dry_run")
+            if args.overwrite: cmd.append("--overwrite")
+            if args.delete_corrupt: cmd.append("--delete_corrupt")
+            if args.verbose: cmd.append("--verbose")
+            if args.logfile: cmd.extend(["--logfile", "auto"])
+
+            # Route year/date overrides (if neither is passed, globcolour_pipeline.py defaults to recent=True)
+            if args.globcolour_years:
+                cmd.extend(["--years"] + [str(y) for y in args.globcolour_years])
+            elif args.daterange:
+                dr_strs = [str(d).strip() for d in args.daterange]
+                if all(len(d) == 4 and d.isdigit() for d in dr_strs):
+                    cmd.extend(["--years"] + dr_strs)
+                elif len(dr_strs) == 2:
+                    cmd.extend(["--daterange", dr_strs[0], dr_strs[1]])
+
+            run_command(cmd, "GlobColour Download & Preprocessing")
+    
+    # ==========================================
     # 1. PHYTOPLANKTON SIZE CLASS (PSC)
     # ==========================================
     if args.run_psc:
@@ -143,7 +184,7 @@ if __name__ == "__main__":
         run_command(cmd, "Phytoplankton Size Class (PSC)")
 
     # ==========================================
-    # 2. PRIMARY PRODUCTIVITY (PP)
+    # 3. PRIMARY PRODUCTIVITY (PP)
     # ==========================================
     if args.run_pp:
         cmd = [
@@ -161,7 +202,7 @@ if __name__ == "__main__":
         run_command(cmd, "Primary Productivity (PP)")
 
     # ==========================================
-    # 3. STATISTICS
+    # 4. STATISTICS
     # ==========================================
     if args.run_stats:
         cmd = [
@@ -180,7 +221,7 @@ if __name__ == "__main__":
         run_command(cmd, "Statistics")
 
     # ==========================================
-    # 4. ANOMALIES
+    # 5. ANOMALIES
     # ==========================================
     if args.run_anom:
         cmd = [
@@ -197,26 +238,6 @@ if __name__ == "__main__":
         if args.logfile: cmd.extend(["--logfile", "auto"])
             
         run_command(cmd, "Anomalies")
-
-    # ==========================================
-    # 5. GLOBCOLOUR PREPROCESSING
-    # ==========================================
-    if args.run_globcolour:
-        if args.dataset.upper() != "GLOBCOLOUR":
-            print("⚠️ Skipping GlobColour preprocessing because the target dataset is not GLOBCOLOUR.")
-        else:
-            cmd = [
-                python_exe, str(script_dir / "globcolour_pipeline.py"),
-                "--parallel_runs", str(args.parallel_runs)
-            ]
-            if args.map_subset: cmd.extend(["--map_subset", args.map_subset])
-            if args.globcolour_prods: cmd.extend(["--prods"] + args.globcolour_prods)
-            if args.overwrite: cmd.append("--overwrite")
-            if args.delete_corrupt: cmd.append("--delete_corrupt")
-            if args.verbose: cmd.append("--verbose")
-            if args.logfile: cmd.extend(["--logfile", "auto"])
-                
-            run_command(cmd, "GlobColour Preprocessing")
 
     # ==========================================
     # 6. DATA EXTRACTION

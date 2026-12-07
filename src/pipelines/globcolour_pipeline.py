@@ -17,6 +17,14 @@ def parse_args():
     parser.add_argument("--delete_corrupt", action="store_true", help="Delete identified corrupt source files")
     parser.add_argument("--logfile", nargs='?', const="auto", default=None, 
                         help="Path to log file. Use flag without a path to autogenerate.")
+
+    # --- Download options (defaults to downloading recent mapped files) ---
+    parser.add_argument("--no_download", action="store_true", help="Skip the FTP download step and process local files only.")
+    parser.add_argument("--years", type=int, nargs="+", default=None, help="Specific year(s) to download (overrides default --recent).")
+    parser.add_argument("--daterange", type=str, nargs=2, metavar=("START", "END"), default=None, help="Date range to download (YYYYMMDD or YYYY-MM-DD, overrides default --recent).")
+    parser.add_argument("--binned", action="store_true", help="Download L3b binned files instead of L3m mapped files.")
+    parser.add_argument("--limit_rate", type=str, default=None, help="Limit curl download speed (e.g. 500k, 1M).")
+
     return parser.parse_args()
 
 
@@ -29,15 +37,29 @@ if __name__ == "__main__":
 
     args = parse_args()
     
+    # Default to recent=True unless --years or --daterange is explicitly provided
+    use_recent = (args.years is None) and (args.daterange is None)
+
+    download_kwargs = {
+        "recent": use_recent,
+        "years": args.years,
+        "daterange": args.daterange,
+        "get_mapped": not args.binned,
+        "limit_rate": args.limit_rate,
+    }
+
     run_globcolour_dataset(
         prods=args.prods,
-        map_subset=args.map_subset, 
+        map_subset=args.map_subset,
         parallel_runs=args.parallel_runs,
-        overwrite=args.overwrite, 
+        overwrite=args.overwrite,
         delete_corrupt=args.delete_corrupt,
+        logfile=args.logfile,
         verbose=True,
-        debug=args.verbose, 
-        dry_run=False  
+        debug=args.verbose,
+        dry_run=args.dry_run,
+        download=not args.no_download,
+        download_kwargs=download_kwargs,
     )
         
 
